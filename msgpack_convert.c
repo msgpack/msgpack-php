@@ -27,7 +27,7 @@ static inline int msgpack_convert_long_to_properties(HashTable *ht, zval *object
                                 HashTable *dataht;
                                 dataht = HASH_OF(val);
 
-                                if ((dataval = zend_hash_index_find(dataht, prop_key_index)) == NULL) {
+                                if (!dataht || (dataval = zend_hash_index_find(dataht, 0)) == NULL) {
                                     MSGPACK_WARNING("[msgpack] (%s) "
                                             "can't get data value by index",
                                             __FUNCTION__);
@@ -37,8 +37,10 @@ static inline int msgpack_convert_long_to_properties(HashTable *ht, zval *object
                                 if (msgpack_convert_array(&tplval, data, dataval) == SUCCESS) {
                                     zend_hash_move_forward_ex(props, prop_pos);
                                     zend_update_property(Z_OBJCE_P(object), OBJ_FOR_PROP(object), prop_name, prop_len, &tplval);
+                                    zval_ptr_dtor(&tplval);
                                     return SUCCESS;
                                 }
+                                zval_ptr_dtor(&tplval);
                                 return FAILURE;
                             }
                             case IS_OBJECT:
@@ -46,8 +48,10 @@ static inline int msgpack_convert_long_to_properties(HashTable *ht, zval *object
                                 if (msgpack_convert_object(&tplval, data, val) == SUCCESS) {
                                     zend_hash_move_forward_ex(props, prop_pos);
                                     zend_update_property(Z_OBJCE_P(object), OBJ_FOR_PROP(object), prop_name, prop_len, &tplval);
+                                    zval_ptr_dtor(&tplval);
                                     return SUCCESS;
                                 }
+                                zval_ptr_dtor(&tplval);
                                 return FAILURE;
                             }
                             default:
@@ -119,6 +123,7 @@ int msgpack_convert_array(zval *return_value, zval *tpl, zval *value) /* {{{ */ 
     HashTable *ht, *htval;
 
     if (Z_TYPE_P(tpl) != IS_ARRAY) {
+        ZVAL_NULL(return_value);
         MSGPACK_WARNING("[msgpack] (%s) template is not array", __FUNCTION__);
         return FAILURE;
     }
@@ -126,6 +131,7 @@ int msgpack_convert_array(zval *return_value, zval *tpl, zval *value) /* {{{ */ 
     if (Z_TYPE_P(value) == IS_INDIRECT) {
         value = Z_INDIRECT_P(value);
     }
+    ZVAL_DEREF(value);
 
     ht = HASH_OF(tpl);
     array_init(return_value);
@@ -175,6 +181,7 @@ int msgpack_convert_array(zval *return_value, zval *tpl, zval *value) /* {{{ */ 
                 if (convert_function) {
                     zval rv;
                     if (convert_function(&rv, data, dataval) != SUCCESS) {
+                        zval_ptr_dtor(&rv);
                         return FAILURE;
                     }
                     zend_symtable_update(Z_ARRVAL_P(return_value), key, &rv);
@@ -238,6 +245,7 @@ int msgpack_convert_array(zval *return_value, zval *tpl, zval *value) /* {{{ */ 
                 zval rv;
                 if (convert_function) {
                     if (convert_function(&rv, data, arydata) != SUCCESS) {
+                        zval_ptr_dtor(&rv);
                         MSGPACK_WARNING(
                                 "[msgpack] (%s) "
                                 "convert failure in HASH_KEY_IS_LONG "
@@ -283,6 +291,7 @@ int msgpack_convert_object(zval *return_value, zval *tpl, zval *value) /* {{{ */
     if (Z_TYPE_P(value) == IS_INDIRECT) {
         value = Z_INDIRECT_P(value);
     }
+    ZVAL_DEREF(value);
 
     if (Z_TYPE_P(value) == IS_OBJECT) {
         zend_class_entry *vce = Z_OBJCE_P(value);
@@ -292,7 +301,10 @@ int msgpack_convert_object(zval *return_value, zval *tpl, zval *value) /* {{{ */
         }
     }
 
-    object_init_ex(return_value, ce);
+    if (object_init_ex(return_value, ce) != SUCCESS) {
+        ZVAL_NULL(return_value);
+        return FAILURE;
+    }
 
     /* Run the constructor if there is one */
     if (ce->constructor && (ce->constructor->common.fn_flags & ZEND_ACC_PUBLIC)) {
@@ -360,6 +372,7 @@ int msgpack_convert_object(zval *return_value, zval *tpl, zval *value) /* {{{ */
                 zend_hash_init(var, num, NULL, NULL, 0);
 
                 ZEND_HASH_FOREACH_STR_KEY_VAL(ht, str_key, data) {
+                    ZVAL_DEREF(data);
                     if (str_key) {
                         if (msgpack_convert_string_to_properties(return_value, str_key, data, var) != SUCCESS) {
                             MSGPACK_WARNING("[msgpack] (%s) "
@@ -382,6 +395,7 @@ int msgpack_convert_object(zval *return_value, zval *tpl, zval *value) /* {{{ */
 
 
                 ZEND_HASH_FOREACH_KEY_VAL(ht, num_key, str_key, data) {
+                    ZVAL_DEREF(data);
                     if (str_key == NULL) {
                         if (msgpack_convert_long_to_properties(ret, return_value, &properties, &prop_pos, num_key, data, var) != SUCCESS) {
                             MSGPACK_WARNING("[msgpack] (%s) "
@@ -403,10 +417,12 @@ int msgpack_convert_object(zval *return_value, zval *tpl, zval *value) /* {{{ */
                 ZEND_HASH_FOREACH_STR_KEY_VAL(ret, str_key, data) {
                     aryval = zend_hash_index_find(ht, num_key);
 
-                    if (data == NULL) {
+                    if (aryval == NULL) {
                         MSGPACK_WARNING("[msgpack] (%s) can't get data value by index", __FUNCTION__);
                         return FAILURE;
                     }
+                    convert_function = NULL;
+                    ZVAL_DEREF(aryval);
 
                     if (Z_TYPE_P(data) == IS_INDIRECT) {
                         data = Z_INDIRECT_P(data);
@@ -428,6 +444,7 @@ int msgpack_convert_object(zval *return_value, zval *tpl, zval *value) /* {{{ */
                     if (convert_function) {
                         zval nv;
                         if (convert_function(&nv, data, aryval) != SUCCESS) {
+                            zval_ptr_dtor(&nv);
                             MSGPACK_WARNING("[msgpack] (%s) "
                                 "convert failure in convert_object",
                                 __FUNCTION__);

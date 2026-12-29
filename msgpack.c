@@ -327,6 +327,7 @@ static ZEND_FUNCTION(msgpack_unserialize) /* {{{ */ {
         php_msgpack_unserialize(&zv, ZSTR_VAL(str), ZSTR_LEN(str));
 
         if (msgpack_convert_template(return_value, object, &zv) != SUCCESS) {
+            zval_ptr_dtor(return_value);
             RETVAL_NULL();
         }
         zval_ptr_dtor(&zv);

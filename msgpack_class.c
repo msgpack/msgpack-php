@@ -298,6 +298,7 @@ static ZEND_METHOD(msgpack, unpack) /* {{{ */ {
         php_msgpack_unserialize(&zv, ZSTR_VAL(str), ZSTR_LEN(str));
 
         if (msgpack_convert_template(return_value, object, &zv) != SUCCESS) {
+            zval_ptr_dtor(return_value);
             RETVAL_NULL();
         }
         zval_ptr_dtor(&zv);
@@ -509,6 +510,7 @@ static ZEND_METHOD(msgpack_unpacker, data) /* {{{ */ {
         ZVAL_COPY_VALUE(return_value, &message);
     } else {
         if (msgpack_convert_object(return_value, object, &message) != SUCCESS) {
+            zval_ptr_dtor(return_value);
             RETVAL_NULL();
         }
         zval_ptr_dtor(&message);
