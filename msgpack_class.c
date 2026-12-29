@@ -23,7 +23,6 @@ typedef struct {
     long php_only;
     zend_bool assoc;
     zend_bool finished;
-    int error;
     zend_object object;
 } php_msgpack_unpacker_t;
 
@@ -320,7 +319,6 @@ static ZEND_METHOD(msgpack_unpacker, __construct) /* {{{ */ {
     unpacker->buffer.a = 0;
     unpacker->offset = 0;
     unpacker->finished = 0;
-    unpacker->error = 0;
 
     msgpack_unserialize_init(&unpacker->mp);
 }
@@ -330,7 +328,7 @@ static ZEND_METHOD(msgpack_unpacker, __destruct) /* {{{ */ {
     php_msgpack_unpacker_t *unpacker = Z_MSGPACK_UNPACKER_P(getThis());
     smart_str_free(&unpacker->buffer);
     zval_ptr_dtor(&unpacker->retval);
-    msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash, unpacker->error);
+    msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash);
 }
 /* }}} */
 
@@ -411,8 +409,7 @@ static ZEND_METHOD(msgpack_unpacker, execute) /* {{{ */ {
     }
 
     if (unpacker->finished) {
-        msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash, unpacker->error);
-        unpacker->error = 0;
+        msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash);
 
         msgpack_unserialize_init(&unpacker->mp);
     }
@@ -441,10 +438,8 @@ static ZEND_METHOD(msgpack_unpacker, execute) /* {{{ */ {
         case MSGPACK_UNPACK_EXTRA_BYTES:
         case MSGPACK_UNPACK_SUCCESS:
             unpacker->finished = 1;
-            unpacker->error = 0;
             RETURN_TRUE;
         default:
-            unpacker->error = 1;
             RETURN_FALSE;
     }
 }
@@ -495,8 +490,7 @@ static ZEND_METHOD(msgpack_unpacker, reset) /* {{{ */ {
     unpacker->offset = 0;
     unpacker->finished = 0;
 
-    msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash, unpacker->error);
-    unpacker->error = 0;
+    msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash);
 
     msgpack_unserialize_init(&unpacker->mp);
 }

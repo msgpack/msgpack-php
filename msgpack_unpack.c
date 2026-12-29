@@ -53,9 +53,9 @@ typedef struct var_entries {
     MSGPACK_UNSERIALIZE_DEC_DEP(_unpack);
 
 #define MSGPACK_UNSERIALIZE_FINISH_MAP_ITEM(_unpack, _key, _val) \
-    zval_ptr_dtor(_key);                                         \
-    zval_ptr_dtor(_val);                                         \
-    MSGPACK_UNSERIALIZE_FINISH_ITEM(_unpack, _key, _val);
+    msgpack_var_drop(&_unpack->var_hash, _val);                  \
+    msgpack_var_drop(&_unpack->var_hash, _key);                  \
+    MSGPACK_UNSERIALIZE_DEC_DEP(_unpack);
 
 #define UNSET_MAGIC_METHODS(_ce)                                 \
     __get = _ce->__get;                                          \
@@ -67,6 +67,12 @@ typedef struct var_entries {
     ce->__set = __set;                                           \
     ce->__get = __get;                                           \
 
+/*
+ * Scalars and strings are pushed to the stack and moved into their container.
+ * Containers live in a var_hash slot, so that they can be referred to later:
+ * the slot owns a reference until msgpack_unserialize_var_destroy(), whatever
+ * else stores the container has to add its own.
+ */
 #define MSGPACK_IS_STACK_VALUE(_v)   (Z_TYPE_P((zval *)(_v)) < IS_ARRAY)
 
 #define MSGPACK_VALIDATE_INPUT_DATA_LENGTH(data, len, eof) \
@@ -107,13 +113,6 @@ static zval *msgpack_var_push(msgpack_var_hash *var_hashx) /* {{{ */ {
 }
 /* }}} */
 
-static inline void msgpack_var_replace(zval *old, zval *new) /* {{{ */ {
-    if (!MSGPACK_IS_STACK_VALUE(old) && Z_TYPE_P(old) != IS_REFERENCE) {
-        ZVAL_INDIRECT(old, new);
-    }
-}
-/* }}} */
-
 static zval *msgpack_var_access(msgpack_var_hash *var_hashx, zend_long id) /* {{{ */ {
     var_entries *var_hash = var_hashx->first;
 
@@ -127,11 +126,7 @@ static zval *msgpack_var_access(msgpack_var_hash *var_hashx, zend_long id) /* {{
     }
 
     if (id > 0 && id <= var_hash->used_slots) {
-        zval *zv = &var_hash->data[id - 1];
-        if (UNEXPECTED(Z_TYPE_P(zv) == IS_INDIRECT)) {
-            zv = Z_INDIRECT_P(zv);
-        }
-        return zv;
+        return &var_hash->data[id - 1];
     }
 
     return NULL;
@@ -145,7 +140,7 @@ static zval *msgpack_stack_push(msgpack_var_hash *var_hashx) /* {{{ */ {
         return NULL;
     }
 
-    var_hash = var_hashx->last_dtor;
+    var_hash = var_hashx->first_dtor;
 
     while (var_hash && var_hash->used_slots == VAR_ENTRIES_MAX) {
         prev = var_hash;
@@ -162,7 +157,6 @@ static zval *msgpack_stack_push(msgpack_var_hash *var_hashx) /* {{{ */ {
         } else {
             prev->next = var_hash;
         }
-        var_hashx->last_dtor = var_hash;
     }
 
     return &var_hash->data[var_hash->used_slots++];
@@ -170,37 +164,24 @@ static zval *msgpack_stack_push(msgpack_var_hash *var_hashx) /* {{{ */ {
 /* }}} */
 
 static void msgpack_stack_pop(msgpack_var_hash *var_hashx, zval *v) /* {{{ */ {
-    var_entries *var_hash = var_hashx->last_dtor;
+    var_entries *var_hash = var_hashx->first_dtor;
 
-    while (var_hash && var_hash->used_slots == VAR_ENTRIES_MAX) {
-        if (var_hash->next && !var_hash->next->used_slots) {
-            break;
-        }
+    while (var_hash && var_hash->next && var_hash->next->used_slots) {
         var_hash = var_hash->next;
     }
 
-    if (!var_hash || !var_hash->used_slots) {
-        return;
-    }
-
-    ZEND_ASSERT((&(var_hash->data[var_hash->used_slots -1]) == v));
-    if ((&(var_hash->data[var_hash->used_slots -1]) == v)) {
+    /* anything else than the top-most value lives in a var_hash slot */
+    if (var_hash && var_hash->used_slots && &var_hash->data[var_hash->used_slots - 1] == v) {
         var_hash->used_slots--;
         ZVAL_UNDEF(v);
     }
+}
+/* }}} */
 
-    /*
-    for (i = count; i > 0; i--) {
-        var_hash->used_slots--;
-        if (var_hash->used_slots < 0) {
-            var_hash->used_slots = 0;
-            ZVAL_UNDEF(&var_hash->data[var_hash->used_slots]);
-            break;
-        } else {
-            ZVAL_UNDEF(&var_hash->data[var_hash->used_slots]);
-        }
-    }
-    */
+static inline void msgpack_var_drop(msgpack_var_hash *var_hashx, zval *v) /* {{{ */ {
+    zval_ptr_dtor(v);
+    ZVAL_NULL(v);
+    msgpack_stack_pop(var_hashx, v);
 }
 /* }}} */
 
@@ -372,20 +353,32 @@ static void msgpack_unserialize_wakeup(zval *object) /* {{{ */ {
 
 void msgpack_unserialize_var_init(msgpack_var_hash *var_hashx) /* {{{ */ {
     var_hashx->first = var_hashx->last = NULL;
-    var_hashx->first_dtor = var_hashx->last_dtor = NULL;
+    var_hashx->first_dtor = NULL;
 }
 /* }}} */
 
-void msgpack_unserialize_var_destroy(msgpack_var_hash *var_hashx, zend_bool err) /* {{{ */ {
+void msgpack_unserialize_var_destroy(msgpack_var_hash *var_hashx) /* {{{ */ {
     zend_long i;
     void *next;
     var_entries *var_hash = var_hashx->first;
 
-    while (var_hash) {
-        if (err) {
-            for (i = var_hash->used_slots; i > 0; i--) {
-                zval_ptr_dtor(&var_hash->data[i - 1]);
+    /*
+     * Arrays go first, without the garbage collector: there's an object or a
+     * reference in every cycle, and it notices if those are released last.
+     */
+    for (; var_hash; var_hash = var_hash->next) {
+        for (i = var_hash->used_slots; i > 0; i--) {
+            if (Z_TYPE(var_hash->data[i - 1]) == IS_ARRAY) {
+                zval_ptr_dtor_nogc(&var_hash->data[i - 1]);
+                ZVAL_UNDEF(&var_hash->data[i - 1]);
             }
+        }
+    }
+
+    var_hash = var_hashx->first;
+    while (var_hash) {
+        for (i = var_hash->used_slots; i > 0; i--) {
+            zval_ptr_dtor(&var_hash->data[i - 1]);
         }
         next = var_hash->next;
         efree(var_hash);
@@ -581,18 +574,16 @@ int msgpack_unserialize_array(msgpack_unpack_data *unpack, unsigned int count, z
 /* }}} */
 
 int msgpack_unserialize_array_item(msgpack_unpack_data *unpack, zval **container, zval *obj) /* {{{ */ {
-    zval *nval;
-
     if (!*container || Z_TYPE_P(*container) != IS_ARRAY) {
         return -1;
     }
 
-    nval = zend_hash_next_index_insert(Z_ARRVAL_P(*container), obj);
+    zend_hash_next_index_insert(Z_ARRVAL_P(*container), obj);
 
     if (MSGPACK_IS_STACK_VALUE(obj)) {
         MSGPACK_UNSERIALIZE_FINISH_ITEM(unpack, obj, NULL);
     } else {
-        msgpack_var_replace(obj, nval);
+        Z_ADDREF_P(obj);
         MSGPACK_UNSERIALIZE_DEC_DEP(unpack);
     }
 
@@ -608,7 +599,6 @@ int msgpack_unserialize_map(msgpack_unpack_data *unpack, unsigned int count, zva
     }
 
     unpack->type = MSGPACK_SERIALIZE_TYPE_NONE;
-    unpack->count = count;
 
     if (count == 0) {
         if (MSGPACK_G(php_only) || !MSGPACK_G(assoc)) {
@@ -626,7 +616,6 @@ int msgpack_unserialize_map(msgpack_unpack_data *unpack, unsigned int count, zva
 
 int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, zval *key, zval *val) /* {{{ */ {
     long deps;
-    zval *nval;
     zval *container_val;
 
     if (MSGPACK_G(php_only)) {
@@ -795,6 +784,10 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
 
     container_val = Z_ISREF_P(*container) ? Z_REFVAL_P(*container) : *container;
 
+    if (!MSGPACK_IS_STACK_VALUE(val)) {
+        Z_ADDREF_P(val);
+    }
+
     if (!MSGPACK_G(assoc) && Z_TYPE_P(container_val) != IS_ARRAY && Z_TYPE_P(container_val) != IS_OBJECT) {
         object_init(container_val);
     }
@@ -802,7 +795,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
     if (Z_TYPE_P(container_val) == IS_OBJECT) {
         switch (Z_TYPE_P(key)) {
             case IS_LONG:
-                if ((nval = zend_hash_index_update(Z_OBJPROP_P(container_val), Z_LVAL_P(key), val)) == NULL) {
+                if (!zend_hash_index_update(Z_OBJPROP_P(container_val), Z_LVAL_P(key), val)) {
                     zval_ptr_dtor(val);
                     MSGPACK_WARNING(
                             "[msgpack] (%s) illegal offset type, skip this decoding",
@@ -811,11 +804,11 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 break;
             case IS_STRING:
                 if (Z_OBJCE_P(container_val) != PHP_IC_ENTRY) {
-                    nval = update_property(Z_OBJCE_P(container_val), Z_OBJPROP_P(container_val), Z_STR_P(key), val);
+                    update_property(Z_OBJCE_P(container_val), Z_OBJPROP_P(container_val), Z_STR_P(key), val);
                     zval_ptr_dtor(key);
                     zval_ptr_dtor(val);
                 } else {
-                    if ((nval = zend_symtable_update(Z_OBJPROP_P(container_val), Z_STR_P(key), val)) == NULL) {
+                    if (!zend_symtable_update(Z_OBJPROP_P(container_val), Z_STR_P(key), val)) {
                         zval_ptr_dtor(val);
                         MSGPACK_WARNING(
                                 "[msgpack] (%s) illegal offset type, skip this decoding",
@@ -828,10 +821,11 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 MSGPACK_WARNING("[msgpack] (%s) illegal key type", __FUNCTION__);
 
                 if (MSGPACK_G(illegal_key_insert)) {
-                    if ((nval = zend_hash_next_index_insert(Z_OBJPROP_P(container_val), key)) == NULL) {
+                    Z_TRY_ADDREF_P(key);
+                    if (!zend_hash_next_index_insert(Z_OBJPROP_P(container_val), key)) {
                         zval_ptr_dtor(key);
                     }
-                    if ((nval = zend_hash_next_index_insert(Z_OBJPROP_P(container_val), val)) == NULL) {
+                    if (!zend_hash_next_index_insert(Z_OBJPROP_P(container_val), val)) {
                         zval_ptr_dtor(val);
                     }
                 } else {
@@ -842,7 +836,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                         EG(exception) = NULL;
                     }
 #endif
-                    if (!skey || !(nval = zend_symtable_update(Z_OBJPROP_P(container_val), skey, val))) {
+                    if (!skey || !zend_symtable_update(Z_OBJPROP_P(container_val), skey, val)) {
                         zval_ptr_dtor(val);
                     }
                     if (skey) {
@@ -853,7 +847,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
         }
     } else {
         if (Z_TYPE_P(container_val) != IS_ARRAY) {
-            array_init_size(container_val, MIN(unpack->count, 1<<16));
+            array_init_size(container_val, MIN(unpack->stack[unpack->deps - 1], 1<<16));
 #if PHP_VERSION_ID >= 70300
             /* avoid re-alloc due packed..mixed conversion */
             zend_hash_real_init_mixed(Z_ARRVAL_P(container_val));
@@ -861,7 +855,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
         }
         switch (Z_TYPE_P(key)) {
             case IS_LONG:
-                if ((nval = zend_hash_index_update(Z_ARRVAL_P(container_val), Z_LVAL_P(key), val)) == NULL) {
+                if (!zend_hash_index_update(Z_ARRVAL_P(container_val), Z_LVAL_P(key), val)) {
                     zval_ptr_dtor(val);
                     MSGPACK_WARNING(
                             "[msgpack] (%s) illegal offset type, skip this decoding",
@@ -869,7 +863,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 }
                 break;
             case IS_STRING:
-                if ((nval = zend_symtable_update(Z_ARRVAL_P(container_val), Z_STR_P(key), val)) == NULL) {
+                if (!zend_symtable_update(Z_ARRVAL_P(container_val), Z_STR_P(key), val)) {
                     zval_ptr_dtor(val);
                     MSGPACK_WARNING(
                             "[msgpack] (%s) illegal offset type, skip this decoding",
@@ -881,10 +875,11 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 MSGPACK_WARNING("[msgpack] (%s) illegal key type", __FUNCTION__);
 
                 if (MSGPACK_G(illegal_key_insert)) {
-                    if ((nval = zend_hash_next_index_insert(Z_ARRVAL_P(container_val), key)) == NULL) {
+                    Z_TRY_ADDREF_P(key);
+                    if (!zend_hash_next_index_insert(Z_ARRVAL_P(container_val), key)) {
                         zval_ptr_dtor(key);
                     }
-                    if ((nval = zend_hash_next_index_insert(Z_ARRVAL_P(container_val), val)) == NULL) {
+                    if (!zend_hash_next_index_insert(Z_ARRVAL_P(container_val), val)) {
                         zval_ptr_dtor(val);
                     }
                 } else {
@@ -895,7 +890,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                         EG(exception) = NULL;
                     }
 #endif
-                    if (!skey || !(nval = zend_symtable_update(Z_ARRVAL_P(container_val), skey, val))) {
+                    if (!skey || !zend_symtable_update(Z_ARRVAL_P(container_val), skey, val)) {
                         zval_ptr_dtor(val);
                     }
                     if (skey) {
@@ -908,8 +903,6 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
 
     if (MSGPACK_IS_STACK_VALUE(val)) {
         msgpack_stack_pop(&unpack->var_hash, val);
-    } else {
-        msgpack_var_replace(val, nval);
     }
     if (MSGPACK_IS_STACK_VALUE(key)) {
         /* just in case for malformed data */

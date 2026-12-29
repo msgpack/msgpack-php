@@ -21,7 +21,6 @@ typedef struct msgpack_var_hash {
        void *first;
        void *last;
        void *first_dtor;
-       void *last_dtor;
        HashTable *allowed_classes;
 } msgpack_var_hash;
 
@@ -29,14 +28,13 @@ typedef struct msgpack_unpack_data {
     zval *retval;
     const char *eof;
     int type;
-    unsigned int count;
     long deps;
     long stack[MSGPACK_EMBED_STACK_SIZE];
     msgpack_var_hash var_hash;
 } msgpack_unpack_data;
 
 void msgpack_unserialize_var_init(msgpack_var_hash *var_hashx);
-void msgpack_unserialize_var_destroy(msgpack_var_hash *var_hashx, zend_bool err);
+void msgpack_unserialize_var_destroy(msgpack_var_hash *var_hashx);
 
 int msgpack_unserialize_uint8(
     msgpack_unpack_data *unpack, uint8_t data, zval **obj);

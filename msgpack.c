@@ -202,7 +202,7 @@ PS_SERIALIZER_DECODE_FUNC(msgpack) /* {{{ */ {
     }
 
     if (ret == MSGPACK_UNPACK_EXTRA_BYTES || ret == MSGPACK_UNPACK_SUCCESS) {
-        msgpack_unserialize_var_destroy(&mp.user.var_hash, 0);
+        msgpack_unserialize_var_destroy(&mp.user.var_hash);
 
         switch(Z_TYPE_P(mp.user.retval)) {
         case IS_ARRAY:
@@ -219,7 +219,7 @@ PS_SERIALIZER_DECODE_FUNC(msgpack) /* {{{ */ {
 
         zval_ptr_dtor(&tmp);
     } else {
-        msgpack_unserialize_var_destroy(&mp.user.var_hash, 1);
+        msgpack_unserialize_var_destroy(&mp.user.var_hash);
     }
 
     return SUCCESS;
@@ -271,7 +271,7 @@ PHP_MSGPACK_API int php_msgpack_unserialize(zval *return_value, char *str, size_
             break;
         case MSGPACK_UNPACK_EXTRA_BYTES:
         case MSGPACK_UNPACK_SUCCESS:
-            msgpack_unserialize_var_destroy(&mp.user.var_hash, 0);
+            msgpack_unserialize_var_destroy(&mp.user.var_hash);
             if (off < str_len) {
                 MSGPACK_WARNING("[msgpack] (%s) Extra bytes", __FUNCTION__);
             }
@@ -284,7 +284,7 @@ PHP_MSGPACK_API int php_msgpack_unserialize(zval *return_value, char *str, size_
             MSGPACK_WARNING("[msgpack] (%s) Unknown result", __FUNCTION__);
     }
     zval_ptr_dtor_nogc(return_value);
-    msgpack_unserialize_var_destroy(&mp.user.var_hash, 1);
+    msgpack_unserialize_var_destroy(&mp.user.var_hash);
     RETVAL_FALSE;
     return FAILURE;
 }
