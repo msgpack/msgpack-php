@@ -240,6 +240,20 @@ static inline zval *update_property(const zend_class_entry *ce, HashTable *props
     return new_val;
 }
 
+/* since PHP 7.2 names of properties have to be strings, the engine relies on that */
+static inline zval *update_property_index(HashTable *props, zend_long index, zval *val) {
+#if PHP_VERSION_ID < 70200
+    return zend_hash_index_update(props, index, val);
+#else
+    zend_string *name = zend_long_to_str(index);
+    zval *new_val = zend_hash_update_ind(props, name, val);
+
+    zend_string_release(name);
+
+    return new_val;
+#endif
+}
+
 static zend_class_entry* msgpack_unserialize_class(zval **container, zend_string *class_name, zend_bool init_class) /* {{{ */ {
     zend_class_entry *ce;
     int func_call_status;
@@ -690,10 +704,16 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                     msgpack_unserialize_wakeup(Z_ISREF_P(*container) ? Z_REFVAL_P(*container) : *container);
                 }
 #if PHP_VERSION_ID >= 70400
-            } else if (Z_TYPE_P(val) == IS_ARRAY) {
+            } else if (Z_TYPE_P(val) == IS_ARRAY || Z_TYPE_P(val) == IS_OBJECT) {
                 if (Z_TYPE_P(*container) == IS_OBJECT && IS_MAGIC_SERIALIZABLE((ce = Z_OBJCE_P(*container)))) {
                     zval param;
-                    ZVAL_COPY(&param, val);
+
+                    if (Z_TYPE_P(val) == IS_ARRAY) {
+                        ZVAL_COPY(&param, val);
+                    } else {
+                        /* maps are objects without msgpack.assoc */
+                        ZVAL_ARR(&param, zend_proptable_to_symtable(Z_OBJPROP_P(val), 1));
+                    }
 
                     if (HAS_MAGIC_UNSERIALIZE(ce)) {
                         CALL_MAGIC_UNSERIALIZE(ce, Z_OBJ_P(*container), NULL, &param);
@@ -830,6 +850,11 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                         zval_ptr_dtor(*container);
                     }
 
+                    /* a map without items yet, it becomes an object without msgpack.assoc */
+                    if (!MSGPACK_G(assoc) && Z_TYPE_P(rval) == IS_NULL && rval != *container) {
+                        object_init(rval);
+                    }
+
                     ZVAL_COPY(*container, rval);
                     if (type == MSGPACK_SERIALIZE_TYPE_OBJECT_REFERENCE) {
                         ZVAL_MAKE_REF(*container);
@@ -881,7 +906,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
     if (Z_TYPE_P(container_val) == IS_OBJECT) {
         switch (Z_TYPE_P(key)) {
             case IS_LONG:
-                if (!zend_hash_index_update(Z_OBJPROP_P(container_val), Z_LVAL_P(key), val)) {
+                if (!update_property_index(Z_OBJPROP_P(container_val), Z_LVAL_P(key), val)) {
                     zval_ptr_dtor(val);
                     MSGPACK_WARNING(
                             "[msgpack] (%s) illegal offset type, skip this decoding",
@@ -894,7 +919,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                     zval_ptr_dtor(key);
                     zval_ptr_dtor(val);
                 } else {
-                    if (!zend_symtable_update(Z_OBJPROP_P(container_val), Z_STR_P(key), val)) {
+                    if (!zend_hash_update(Z_OBJPROP_P(container_val), Z_STR_P(key), val)) {
                         zval_ptr_dtor(val);
                         MSGPACK_WARNING(
                                 "[msgpack] (%s) illegal offset type, skip this decoding",
@@ -905,14 +930,14 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 break;
             default:
                 if (skey) {
-                    zend_symtable_update(Z_OBJPROP_P(container_val), skey, val);
+                    zend_hash_update(Z_OBJPROP_P(container_val), skey, val);
                     zend_string_release(skey);
                 } else if (MSGPACK_G(illegal_key_insert)) {
                     Z_TRY_ADDREF_P(key);
-                    if (!zend_hash_next_index_insert(Z_OBJPROP_P(container_val), key)) {
+                    if (!update_property_index(Z_OBJPROP_P(container_val), zend_hash_num_elements(Z_OBJPROP_P(container_val)), key)) {
                         zval_ptr_dtor(key);
                     }
-                    if (!zend_hash_next_index_insert(Z_OBJPROP_P(container_val), val)) {
+                    if (!update_property_index(Z_OBJPROP_P(container_val), zend_hash_num_elements(Z_OBJPROP_P(container_val)), val)) {
                         zval_ptr_dtor(val);
                     }
                 } else {
