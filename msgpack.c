@@ -234,6 +234,11 @@ PHP_MSGPACK_API void php_msgpack_serialize(smart_str *buf, zval *val) /* {{{ */ 
 
     msgpack_serialize_data_t var_hash;
 
+    if (Z_TYPE_P(val) <= IS_STRING) {
+        msgpack_serialize_zval(buf, val, NULL);
+        return;
+    }
+
     msgpack_serialize_var_init(&var_hash);
     msgpack_serialize_zval(buf, val, var_hash);
     msgpack_serialize_var_destroy(&var_hash);
