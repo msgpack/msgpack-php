@@ -162,6 +162,8 @@ zend_object *php_msgpack_unpacker_new(zend_class_entry *ce) /* {{{ */ {
     object_properties_init(&intern->object, ce);
     intern->object.handlers = &msgpack_unpacker_handlers;
 
+    msgpack_unserialize_init(&intern->mp);
+
     return &intern->object;
 }
 /* }}} */
@@ -171,6 +173,9 @@ static void php_msgpack_unpacker_free(zend_object *object) /* {{{ */ {
     if (!intern) {
         return;
     }
+    smart_str_free(&intern->buffer);
+    zval_ptr_dtor(&intern->retval);
+    msgpack_unserialize_var_destroy(&intern->mp.user.var_hash);
     zend_object_std_dtor(&intern->object);
 }
 /* }}} */
@@ -314,21 +319,11 @@ static ZEND_METHOD(msgpack_unpacker, __construct) /* {{{ */ {
 
     unpacker->php_only = php_only;
     unpacker->assoc = assoc;
-
-    unpacker->buffer.s = NULL;
-    unpacker->buffer.a = 0;
-    unpacker->offset = 0;
-    unpacker->finished = 0;
-
-    msgpack_unserialize_init(&unpacker->mp);
 }
 /* }}} */
 
 static ZEND_METHOD(msgpack_unpacker, __destruct) /* {{{ */ {
-    php_msgpack_unpacker_t *unpacker = Z_MSGPACK_UNPACKER_P(getThis());
-    smart_str_free(&unpacker->buffer);
-    zval_ptr_dtor(&unpacker->retval);
-    msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash);
+    /* only here for subclasses that call it, see php_msgpack_unpacker_free() */
 }
 /* }}} */
 
@@ -377,6 +372,23 @@ static ZEND_METHOD(msgpack_unpacker, feed) /* {{{ */ {
 }
 /* }}} */
 
+/* drops the current message, no matter whether it's complete */
+static void msgpack_unpacker_restart(php_msgpack_unpacker_t *unpacker) /* {{{ */ {
+    zval retval;
+    msgpack_var_hash var_hash = unpacker->mp.user.var_hash;
+
+    ZVAL_COPY_VALUE(&retval, &unpacker->retval);
+    ZVAL_UNDEF(&unpacker->retval);
+
+    msgpack_unserialize_init(&unpacker->mp);
+    unpacker->finished = 0;
+
+    /* last, because destructors might use the unpacker */
+    zval_ptr_dtor(&retval);
+    msgpack_unserialize_var_destroy(&var_hash);
+}
+/* }}} */
+
 static ZEND_METHOD(msgpack_unpacker, execute) /* {{{ */ {
     char *data;
     size_t len, off;
@@ -390,29 +402,36 @@ static ZEND_METHOD(msgpack_unpacker, execute) /* {{{ */ {
         return;
     }
 
-    if (str) {
-        data = ZSTR_VAL(str);
-        len = ZSTR_LEN(str);
-        if (offset != NULL && (Z_TYPE_P(offset) == IS_LONG || Z_TYPE_P(offset) == IS_DOUBLE)) {
-            off = Z_LVAL_P(offset);
+    for (;;) {
+        if (str) {
+            data = ZSTR_VAL(str);
+            len = ZSTR_LEN(str);
+            if (offset != NULL && (Z_TYPE_P(offset) == IS_LONG || Z_TYPE_P(offset) == IS_DOUBLE)) {
+                off = zval_get_long(offset);
+            } else {
+                off = 0;
+            }
+        } else if (unpacker->buffer.s) {
+            data = ZSTR_VAL(unpacker->buffer.s);
+            len = ZSTR_LEN(unpacker->buffer.s);
+            off = unpacker->offset;
         } else {
+            data = NULL;
+            len = 0;
             off = 0;
         }
-    } else if (unpacker->buffer.s) {
-        data = ZSTR_VAL(unpacker->buffer.s);
-        len = ZSTR_LEN(unpacker->buffer.s);
-        off = unpacker->offset;
-    } else {
-        data = NULL;
-        len = 0;
-        off = 0;
+
+        if (off >= len) {
+            /* nothing to read, but data() can still return the last message */
+            RETURN_FALSE;
+        }
+        if (!unpacker->finished) {
+            break;
+        }
+        /* destructors might use the unpacker, so have another look */
+        msgpack_unpacker_restart(unpacker);
     }
 
-    if (unpacker->finished) {
-        msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash);
-
-        msgpack_unserialize_init(&unpacker->mp);
-    }
     (&unpacker->mp)->user.retval = &unpacker->retval;
     (&unpacker->mp)->user.eof = data + len;
 
@@ -421,6 +440,10 @@ static ZEND_METHOD(msgpack_unpacker, execute) /* {{{ */ {
     MSGPACK_G(assoc) = unpacker->assoc;
 
     ret = msgpack_unserialize_execute(&unpacker->mp, data, len, &off);
+    if (ret < 0) {
+        /* go on behind the byte that failed */
+        ++off;
+    }
 
     MSGPACK_G(error_display) = error_display;
     MSGPACK_G(php_only) = php_only;
@@ -428,6 +451,7 @@ static ZEND_METHOD(msgpack_unpacker, execute) /* {{{ */ {
 
     if (str != NULL) {
         if (offset != NULL) {
+            zval_ptr_dtor(offset);
             ZVAL_LONG(offset, off);
         }
     } else {
@@ -439,39 +463,41 @@ static ZEND_METHOD(msgpack_unpacker, execute) /* {{{ */ {
         case MSGPACK_UNPACK_SUCCESS:
             unpacker->finished = 1;
             RETURN_TRUE;
+        case MSGPACK_UNPACK_CONTINUE:
+            RETURN_FALSE;
         default:
+            msgpack_unpacker_restart(unpacker);
             RETURN_FALSE;
     }
 }
 /* }}} */
 
 static ZEND_METHOD(msgpack_unpacker, data) /* {{{ */ {
-    zval *object = NULL;
+    zval *object = NULL, message;
     php_msgpack_unpacker_t *unpacker = Z_MSGPACK_UNPACKER_P(getThis());
 
     if (zend_parse_parameters(ZEND_NUM_ARGS(), "|z", &object) == FAILURE) {
         return;
     }
 
-    if (unpacker->finished) {
-        if (object == NULL) {
-            ZVAL_COPY_VALUE(return_value, &unpacker->retval);
-        } else {
-            zval zv;
-            ZVAL_COPY_VALUE(&zv, &unpacker->retval);
-
-            if (msgpack_convert_object(return_value, object, &zv) != SUCCESS) {
-                zval_ptr_dtor(&zv);
-                RETURN_NULL();
-            }
-            zval_ptr_dtor(&zv);
-        }
-        ZVAL_UNDEF(&unpacker->retval);
-    } else {
+    if (!unpacker->finished) {
         RETURN_FALSE;
     }
 
+    /* first, because a constructor might use the unpacker */
+    ZVAL_COPY_VALUE(&message, &unpacker->retval);
+    ZVAL_UNDEF(&unpacker->retval);
+    msgpack_unwrap_ref(&message);
     ZEND_MN(msgpack_unpacker_reset)(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+
+    if (object == NULL) {
+        ZVAL_COPY_VALUE(return_value, &message);
+    } else {
+        if (msgpack_convert_object(return_value, object, &message) != SUCCESS) {
+            RETVAL_NULL();
+        }
+        zval_ptr_dtor(&message);
+    }
 }
 /* }}} */
 
@@ -488,11 +514,8 @@ static ZEND_METHOD(msgpack_unpacker, reset) /* {{{ */ {
 
     unpacker->buffer = buffer;
     unpacker->offset = 0;
-    unpacker->finished = 0;
 
-    msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash);
-
-    msgpack_unserialize_init(&unpacker->mp);
+    msgpack_unpacker_restart(unpacker);
 }
 /* }}} */
 

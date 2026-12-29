@@ -33,6 +33,18 @@ typedef struct msgpack_unpack_data {
     msgpack_var_hash var_hash;
 } msgpack_unpack_data;
 
+/* the root is a reference if a reference was packed, like session_encode() does */
+static inline void msgpack_unwrap_ref(zval *zv)
+{
+    if (Z_ISREF_P(zv)) {
+        zval ref;
+
+        ZVAL_COPY_VALUE(&ref, zv);
+        ZVAL_COPY(zv, Z_REFVAL(ref));
+        zval_ptr_dtor(&ref);
+    }
+}
+
 void msgpack_unserialize_var_init(msgpack_var_hash *var_hashx);
 void msgpack_unserialize_var_destroy(msgpack_var_hash *var_hashx);
 
