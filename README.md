@@ -12,6 +12,12 @@ But unlike JSON, it is very fast and small.
 
 ## Install
 
+### Install with PIE
+
+```shell
+pie install msgpack/msgpack-php
+```
+
 ### Install from PECL
 Msgpack is a PECL extension, thus you can simply install it by:
 
