@@ -282,6 +282,7 @@ static zend_class_entry* msgpack_unserialize_class(zval **container, zend_string
 
         func_call_status = call_user_function(CG(function_table), NULL, &user_func, &retval, 1, args);
         zval_ptr_dtor(&user_func);
+        zval_ptr_dtor(&retval);
         if (func_call_status != SUCCESS) {
             MSGPACK_WARNING("[msgpack] (%s) defined (%s) but not found",
                             __FUNCTION__, ZSTR_VAL(class_name));
@@ -694,7 +695,18 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                     zval param;
                     ZVAL_COPY(&param, val);
 
-                    CALL_MAGIC_UNSERIALIZE(ce, Z_OBJ_P(*container), NULL, &param);
+                    if (HAS_MAGIC_UNSERIALIZE(ce)) {
+                        CALL_MAGIC_UNSERIALIZE(ce, Z_OBJ_P(*container), NULL, &param);
+                    } else {
+                        zend_string *name;
+                        zval *prop;
+
+                        ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL(param), name, prop) {
+                            if (name) {
+                                update_property(ce, Z_OBJPROP_P(*container), name, prop);
+                            }
+                        } ZEND_HASH_FOREACH_END();
+                    }
 
                     if (EG(exception)) {
                         GC_ADD_FLAGS(Z_OBJ_P(*container), IS_OBJ_DESTRUCTOR_CALLED);
@@ -732,7 +744,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                         return 0;
                     }
 
-                    ce->unserialize(*container, ce, (const unsigned char *)Z_STRVAL_P(val), Z_STRLEN_P(val) + 1, NULL);
+                    ce->unserialize(*container, ce, (const unsigned char *)Z_STRVAL_P(val), Z_STRLEN_P(val), NULL);
 
                     MSGPACK_UNSERIALIZE_FINISH_MAP_ITEM(unpack, key, val);
                     return 0;
