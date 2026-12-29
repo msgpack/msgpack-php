@@ -4,7 +4,11 @@
 
 #include "ext/standard/php_var.h"
 
-typedef HashTable* msgpack_serialize_data_t;
+/* one per call: known objects and references by address, and the number of arrays and maps so far */
+typedef struct msgpack_serialize_data {
+    HashTable ht;
+    zend_long n;
+} msgpack_serialize_data_t;
 
 typedef struct msgpack_timestamp {
     int64_t tv_sec;
@@ -24,6 +28,6 @@ enum msgpack_serialize_type
 
 void msgpack_serialize_var_init(msgpack_serialize_data_t *var_hash);
 void msgpack_serialize_var_destroy(msgpack_serialize_data_t *var_hash);
-void msgpack_serialize_zval(smart_str *buf, zval *val, HashTable *var_hash);
+void msgpack_serialize_zval(smart_str *buf, zval *val, msgpack_serialize_data_t *var_hash);
 
 #endif

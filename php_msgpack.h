@@ -27,11 +27,6 @@ ZEND_BEGIN_MODULE_GLOBALS(msgpack)
     zend_bool illegal_key_insert;
     zend_bool use_str8_serialization;
 	zend_bool force_f32;
-    struct {
-        void *var_hash;
-        void *var_keep;
-        unsigned level;
-    } serialize;
 ZEND_END_MODULE_GLOBALS(msgpack)
 
 ZEND_EXTERN_MODULE_GLOBALS(msgpack)

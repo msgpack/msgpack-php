@@ -91,9 +91,6 @@ static void msgpack_init_globals(zend_msgpack_globals *msgpack_globals) /* {{{ *
 
     msgpack_globals->illegal_key_insert = 0;
     msgpack_globals->use_str8_serialization = 1;
-    msgpack_globals->serialize.var_hash = NULL;
-    msgpack_globals->serialize.var_keep = NULL;
-    msgpack_globals->serialize.level = 0;
 }
 /* }}} */
 
@@ -176,7 +173,7 @@ PS_SERIALIZER_ENCODE_FUNC(msgpack) /* {{{ */
     msgpack_serialize_data_t var_hash;
 
     msgpack_serialize_var_init(&var_hash);
-    msgpack_serialize_zval(&buf, &PS(http_session_vars), var_hash);
+    msgpack_serialize_zval(&buf, &PS(http_session_vars), &var_hash);
     msgpack_serialize_var_destroy(&var_hash);
 
     smart_str_0(&buf);
@@ -240,7 +237,7 @@ PHP_MSGPACK_API void php_msgpack_serialize(smart_str *buf, zval *val) /* {{{ */ 
     }
 
     msgpack_serialize_var_init(&var_hash);
-    msgpack_serialize_zval(buf, val, var_hash);
+    msgpack_serialize_zval(buf, val, &var_hash);
     msgpack_serialize_var_destroy(&var_hash);
 }
 /* }}} */

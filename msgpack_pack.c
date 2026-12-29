@@ -44,82 +44,48 @@ static inline int msgpack_check_ht_is_map(zval *array) /* {{{ */ {
 /* }}} */
 #endif
 
-static inline int msgpack_var_add(HashTable *var_hash, zval *var, zend_long *var_old) /* {{{ */ {
-    uint32_t len;
-    char id[32], *p;
-    zval *var_noref, *var_exists, zv;
+/* returns the number of an already known object or reference, like php_add_var_hash() */
+static inline zend_long msgpack_var_add(msgpack_serialize_data_t *var_hash, zval *var) /* {{{ */ {
+    zend_ulong key;
+    zval *known, number;
 
-    if (UNEXPECTED(Z_TYPE_P(var) == IS_REFERENCE)) {
-        var_noref = Z_REFVAL_P(var);
-    } else {
-        var_noref = var;
+    /* a reference to an object is the same as the object */
+    if (Z_ISREF_P(var) && Z_TYPE_P(Z_REFVAL_P(var)) != IS_ARRAY) {
+        var = Z_REFVAL_P(var);
     }
-
-    if (Z_TYPE_P(var_noref) == IS_OBJECT) {
-        /* key objects by their zend_object address; the 'o' prefix keeps
-         * them apart from the (purely numeric) array keys */
-        p = zend_print_ulong_to_buf(id + sizeof(id) - 1, (zend_ulong)(zend_uintptr_t)Z_OBJ_P(var_noref));
-        *--p = 'o';
-        len = id + sizeof(id) - 1 - p;
-    } else if (Z_TYPE_P(var_noref) == IS_ARRAY) {
-        p = zend_print_long_to_buf(id + sizeof(id) - 1, (long)(var_noref));
-        len = id + sizeof(id) - 1 - p;
-    } else {
-        /* TODO: uninitialized var_old? */
+    if (!Z_ISREF_P(var) && Z_TYPE_P(var) != IS_ARRAY && Z_TYPE_P(var) != IS_OBJECT) {
         return 0;
     }
 
-    if (var_old && (var_exists = zend_hash_str_find(var_hash, p, len)) != NULL) {
-        *var_old = Z_LVAL_P(var_exists);
-        if (!Z_ISREF_P(var)) {
-            ZVAL_LONG(&zv, -1);
-            zend_hash_next_index_insert(var_hash, &zv);
-        }
+    /* the unpacker counts all arrays and maps, even those that are back references */
+    ++var_hash->n;
+    if (Z_TYPE_P(var) == IS_ARRAY) {
         return 0;
     }
 
-    ZVAL_LONG(&zv, zend_hash_num_elements(var_hash) + 1);
-    zend_hash_str_add(var_hash, p, len, &zv);
-
-    if (Z_TYPE_P(var_noref) == IS_OBJECT) {
-        /* keep the object alive until packing ends, so that its address
-         * cannot be reused by another (temporary) object */
-        ZVAL_OBJ(&zv, Z_OBJ_P(var_noref));
-        Z_ADDREF(zv);
-        zend_hash_next_index_insert(MSGPACK_G(serialize).var_keep, &zv);
+    key = (zend_ulong) (zend_uintptr_t) Z_COUNTED_P(var);
+    if ((known = zend_hash_index_find(&var_hash->ht, key)) != NULL) {
+        return Z_LVAL_P(known);
     }
 
-    return 1;
+    ZVAL_LONG(&number, var_hash->n);
+    zend_hash_index_add_new(&var_hash->ht, key, &number);
+    /* keep it alive, so that its address isn't reused; nothing else can have an odd address */
+    Z_ADDREF_P(var);
+    zend_hash_index_add_new(&var_hash->ht, key + 1, var);
+
+    return 0;
 }
 /* }}} */
 
 void msgpack_serialize_var_init(msgpack_serialize_data_t *var_hash) /* {{{ */ {
-    HashTable **var_hash_ptr = (HashTable **)var_hash;
-
-    if (MSGPACK_G(serialize).level) {
-        *var_hash_ptr = MSGPACK_G(serialize).var_hash;
-    } else {
-        ALLOC_HASHTABLE(*var_hash_ptr);
-        zend_hash_init(*var_hash_ptr, 10, NULL, NULL, 0);
-        MSGPACK_G(serialize).var_hash = *var_hash_ptr;
-        ALLOC_HASHTABLE(MSGPACK_G(serialize).var_keep);
-        zend_hash_init(MSGPACK_G(serialize).var_keep, 10, NULL, ZVAL_PTR_DTOR, 0);
-    }
-    ++MSGPACK_G(serialize).level;
+    zend_hash_init(&var_hash->ht, 16, NULL, ZVAL_PTR_DTOR, 0);
+    var_hash->n = 0;
 }
 /* }}} */
 
 void msgpack_serialize_var_destroy(msgpack_serialize_data_t *var_hash) /* {{{ */ {
-    HashTable **var_hash_ptr = (HashTable **)var_hash;
-
-    --MSGPACK_G(serialize).level;
-    if (!MSGPACK_G(serialize).level) {
-        zend_hash_destroy(*var_hash_ptr);
-        FREE_HASHTABLE(*var_hash_ptr);
-        zend_hash_destroy(MSGPACK_G(serialize).var_keep);
-        FREE_HASHTABLE(MSGPACK_G(serialize).var_keep);
-        MSGPACK_G(serialize).var_keep = NULL;
-    }
+    zend_hash_destroy(&var_hash->ht);
 }
 /* }}} */
 
@@ -134,7 +100,7 @@ inline static void msgpack_serialize_string(smart_str *buf, char *str, size_t le
 }
 /* }}} */
 
-static inline void msgpack_serialize_class(smart_str *buf, zval *val, zval *retval_ptr, HashTable *var_hash, char *class_name, uint32_t name_len, zend_bool incomplete_class) /* {{{ */ {
+static inline void msgpack_serialize_class(smart_str *buf, zval *val, zval *retval_ptr, msgpack_serialize_data_t *var_hash, char *class_name, uint32_t name_len, zend_bool incomplete_class) /* {{{ */ {
     uint32_t count;
     HashTable *ht = HASH_OF(retval_ptr);
 
@@ -246,7 +212,7 @@ static inline int msgpack_pack_scalar(smart_str *buf, zval *value) /* {{{ */ {
 }
 /* }}} */
 
-static inline void msgpack_serialize_array(smart_str *buf, zval *val, HashTable *var_hash, zend_bool object, char* class_name, uint32_t name_len, zend_bool incomplete_class) /* {{{ */ {
+static inline void msgpack_serialize_array(smart_str *buf, zval *val, msgpack_serialize_data_t *var_hash, zend_bool object, char* class_name, uint32_t name_len, zend_bool incomplete_class) /* {{{ */ {
     uint32_t n;
     HashTable *ht;
     zend_bool hash = 1;
@@ -422,7 +388,7 @@ static inline void msgpack_serialize_array(smart_str *buf, zval *val, HashTable 
 }
 /* }}} */
 
-static inline void msgpack_serialize_object(smart_str *buf, zval *val, HashTable *var_hash) /* {{{ */ {
+static inline void msgpack_serialize_object(smart_str *buf, zval *val, msgpack_serialize_data_t *var_hash) /* {{{ */ {
     int res;
     zval retval, fname;
     zval *val_noref;
@@ -559,7 +525,7 @@ static inline void msgpack_serialize_object(smart_str *buf, zval *val, HashTable
 }
 /* }}} */
 
-void msgpack_serialize_zval(smart_str *buf, zval *val, HashTable *var_hash) /* {{{ */ {
+void msgpack_serialize_zval(smart_str *buf, zval *val, msgpack_serialize_data_t *var_hash) /* {{{ */ {
     zval *val_noref;
     zend_long var_already;
 
@@ -567,7 +533,7 @@ void msgpack_serialize_zval(smart_str *buf, zval *val, HashTable *var_hash) /* {
         val = Z_INDIRECT_P(val);
     }
 
-    if (MSGPACK_G(php_only) && var_hash && !msgpack_var_add(var_hash, val, &var_already)) {
+    if (MSGPACK_G(php_only) && var_hash && (var_already = msgpack_var_add(var_hash, val))) {
         if (Z_ISREF_P(val)) {
             if (Z_TYPE_P(Z_REFVAL_P(val)) == IS_ARRAY) {
                 msgpack_pack_map(buf, 2);
