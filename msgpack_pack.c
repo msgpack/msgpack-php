@@ -78,6 +78,18 @@ static inline zend_long msgpack_var_add(msgpack_serialize_data_t *var_hash, zval
 }
 /* }}} */
 
+/* for an object that is packed as nil, which the unpacker doesn't count */
+static inline void msgpack_var_undo(msgpack_serialize_data_t *var_hash, zval *object) /* {{{ */ {
+    if (MSGPACK_G(php_only) && var_hash) {
+        zend_ulong key = (zend_ulong) (zend_uintptr_t) Z_COUNTED_P(object);
+
+        zend_hash_index_del(&var_hash->ht, key);
+        zend_hash_index_del(&var_hash->ht, key + 1);
+        --var_hash->n;
+    }
+}
+/* }}} */
+
 void msgpack_serialize_var_init(msgpack_serialize_data_t *var_hash) /* {{{ */ {
     zend_hash_init(&var_hash->ht, 16, NULL, ZVAL_PTR_DTOR, 0);
     var_hash->n = 0;
@@ -110,13 +122,13 @@ static inline void msgpack_serialize_class(smart_str *buf, zval *val, zval *retv
         --count;
     }
 
+    msgpack_pack_map(buf, count + 1);
+    msgpack_pack_nil(buf);
+    msgpack_serialize_string(buf, class_name, name_len);
+
     if (count > 0) {
         zend_string *key_str;
         zval *value, *data;
-
-        msgpack_pack_map(buf, count + 1);
-        msgpack_pack_nil(buf);
-        msgpack_serialize_string(buf, class_name, name_len);
 
         ZEND_HASH_FOREACH_STR_KEY_VAL(ht, key_str, value) {
             if (incomplete_class && strcmp(ZSTR_VAL(key_str), MAGIC_MEMBER) == 0) {
@@ -476,6 +488,7 @@ static inline void msgpack_serialize_object(smart_str *buf, zval *val, msgpack_s
             msgpack_pack_str_body(buf, serialized_data, serialized_length);
         } else {
             msgpack_pack_nil(buf);
+            msgpack_var_undo(var_hash, val_noref);
         }
 
         if (serialized_data) {
@@ -508,6 +521,7 @@ static inline void msgpack_serialize_object(smart_str *buf, zval *val, msgpack_s
                         "containing the names of instance-variables "
                         "to serialize", __FUNCTION__);
                 msgpack_pack_nil(buf);
+                msgpack_var_undo(var_hash, val_noref);
             }
             zval_ptr_dtor(&retval);
             zval_ptr_dtor(&fname);

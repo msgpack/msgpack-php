@@ -357,6 +357,19 @@ static zend_class_entry* msgpack_unserialize_class(zval **container, zend_string
 }
 /* }}} */
 
+static void msgpack_unserialize_wakeup(zval *object) /* {{{ */ {
+    if (Z_TYPE_P(object) == IS_OBJECT &&
+            Z_OBJCE_P(object) != PHP_IC_ENTRY &&
+            zend_hash_str_exists(&Z_OBJCE_P(object)->function_table, "__wakeup", sizeof("__wakeup") - 1)) {
+        zval wakeup, r;
+        ZVAL_STRING(&wakeup, "__wakeup");
+        call_user_function(CG(function_table), object, &wakeup, &r, 0, NULL);
+        zval_ptr_dtor(&r);
+        zval_ptr_dtor(&wakeup);
+    }
+}
+/* }}} */
+
 void msgpack_unserialize_var_init(msgpack_var_hash *var_hashx) /* {{{ */ {
     var_hashx->first = var_hashx->last = NULL;
     var_hashx->first_dtor = var_hashx->last_dtor = NULL;
@@ -639,6 +652,10 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 }
             } else if (Z_TYPE_P(val) == IS_STRING) {
                 msgpack_unserialize_class(container, Z_STR_P(val), 1);
+                if (unpack->stack[unpack->deps - 1] == 1) {
+                    /* there are no properties to wait for */
+                    msgpack_unserialize_wakeup(Z_ISREF_P(*container) ? Z_REFVAL_P(*container) : *container);
+                }
 #if PHP_VERSION_ID >= 70400
             } else if (Z_TYPE_P(val) == IS_ARRAY) {
                 if (Z_TYPE_P(*container) == IS_OBJECT && IS_MAGIC_SERIALIZABLE((ce = Z_OBJCE_P(*container)))) {
@@ -904,15 +921,8 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
     if (unpack->stack[deps] == 0) {
         /* wakeup */
         unpack->deps--;
-        if (MSGPACK_G(php_only) &&
-                Z_TYPE_P(container_val) == IS_OBJECT &&
-                Z_OBJCE_P(container_val) != PHP_IC_ENTRY &&
-                zend_hash_str_exists(&Z_OBJCE_P(container_val)->function_table, "__wakeup", sizeof("__wakeup") - 1)) {
-            zval wakeup, r;
-            ZVAL_STRING(&wakeup, "__wakeup");
-            call_user_function(CG(function_table), container_val, &wakeup, &r, 0, NULL);
-            zval_ptr_dtor(&r);
-            zval_ptr_dtor(&wakeup);
+        if (MSGPACK_G(php_only)) {
+            msgpack_unserialize_wakeup(container_val);
         }
     }
 
