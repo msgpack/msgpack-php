@@ -5,9 +5,10 @@ Unserialize invalid random data
 if (!extension_loaded('msgpack')) {
     die("skip");
 }
+if (PHP_VERSION_ID < 70400) {
+    die("skip objects as keys are fatal before PHP 7.4");
+}
 ?>
---XFAIL--
-REGRESSION
 --FILE--
 <?php
 $datas = array(

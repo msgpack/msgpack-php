@@ -1,5 +1,7 @@
 #include "php.h"
 #include "php_ini.h"
+#include "Zend/zend_exceptions.h"
+#include "Zend/zend_interfaces.h"
 #include "ext/standard/php_incomplete_class.h"
 
 #if PHP_VERSION_ID >= 80100
@@ -39,7 +41,7 @@ typedef struct var_entries {
 
 #define MSGPACK_UNSERIALIZE_DEC_DEP(_unpack)                     \
     _unpack->stack[_unpack->deps-1]--;                           \
-    if (_unpack->stack[_unpack->deps-1] <= 0) {                  \
+    if (_unpack->stack[_unpack->deps-1] == 0) {                  \
         _unpack->deps--;                                         \
     }
 
@@ -305,13 +307,24 @@ static zend_class_entry* msgpack_unserialize_class(zval **container, zend_string
         return NULL;
     }
 
-    if (init_class || incomplete_class) {
-        if (Z_TYPE_P(container_val) == IS_ARRAY) {
-            ZVAL_COPY_VALUE(&container_tmp, container_val);
-        }
-        object_init_ex(container_val, ce);
+#if PHP_VERSION_ID >= 80100
+    if (ce->ce_flags & ZEND_ACC_NOT_SERIALIZABLE) {
+#else
+    if (ce->unserialize == zend_class_unserialize_deny) {
+#endif
+        zend_throw_exception_ex(NULL, 0, "Unserialization of '%s' is not allowed", ZSTR_VAL(ce->name));
+        return NULL;
+    }
 
-        if (Z_TYPE(container_tmp) != IS_UNDEF) {
+    if (init_class || incomplete_class) {
+        ZVAL_COPY_VALUE(&container_tmp, container_val);
+        ZVAL_NULL(container_val);
+        if (object_init_ex(container_val, ce) != SUCCESS) {
+            zval_ptr_dtor(&container_tmp);
+            return NULL;
+        }
+
+        if (Z_TYPE(container_tmp) == IS_ARRAY) {
             HashTable *props = Z_OBJPROP_P(container_val);
             ZEND_HASH_FOREACH_STR_KEY_VAL(HASH_OF(&container_tmp), str_key, val)
             {
@@ -320,9 +333,7 @@ static zend_class_entry* msgpack_unserialize_class(zval **container, zend_string
                 }
             }
             ZEND_HASH_FOREACH_END();
-            zval_ptr_dtor_nogc(&container_tmp);
         }
-
     }
 
     /* store incomplete class name */
@@ -334,7 +345,28 @@ static zend_class_entry* msgpack_unserialize_class(zval **container, zend_string
 #endif
     }
 
+    /* last, because a destructor might access the new object */
+    zval_ptr_dtor(&container_tmp);
+
     return ce;
+}
+/* }}} */
+
+static zend_string *msgpack_unserialize_key(zval *key) /* {{{ */ {
+    zval tmp;
+    zend_string *str;
+
+    ZVAL_DEREF(key);
+    ZVAL_COPY(&tmp, key);
+    str = zval_try_get_string(&tmp);
+    zval_ptr_dtor(&tmp);
+
+    if (!str && EG(exception)) {
+        zend_object_release(EG(exception));
+        EG(exception) = NULL;
+    }
+
+    return str;
 }
 /* }}} */
 
@@ -342,11 +374,14 @@ static void msgpack_unserialize_wakeup(zval *object) /* {{{ */ {
     if (Z_TYPE_P(object) == IS_OBJECT &&
             Z_OBJCE_P(object) != PHP_IC_ENTRY &&
             zend_hash_str_exists(&Z_OBJCE_P(object)->function_table, "__wakeup", sizeof("__wakeup") - 1)) {
-        zval wakeup, r;
+        zval wakeup, r, obj;
+        /* it might be replaced meanwhile, if there's a reference to it */
+        ZVAL_COPY(&obj, object);
         ZVAL_STRING(&wakeup, "__wakeup");
-        call_user_function(CG(function_table), object, &wakeup, &r, 0, NULL);
+        call_user_function(CG(function_table), &obj, &wakeup, &r, 0, NULL);
         zval_ptr_dtor(&r);
         zval_ptr_dtor(&wakeup);
+        zval_ptr_dtor(&obj);
     }
 }
 /* }}} */
@@ -578,6 +613,7 @@ int msgpack_unserialize_array_item(msgpack_unpack_data *unpack, zval **container
         return -1;
     }
 
+    SEPARATE_ARRAY(*container);
     zend_hash_next_index_insert(Z_ARRVAL_P(*container), obj);
 
     if (MSGPACK_IS_STACK_VALUE(obj)) {
@@ -617,6 +653,7 @@ int msgpack_unserialize_map(msgpack_unpack_data *unpack, unsigned int count, zva
 int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, zval *key, zval *val) /* {{{ */ {
     long deps;
     zval *container_val;
+    zend_string *skey = NULL;
 
     if (MSGPACK_G(php_only)) {
         zend_class_entry *ce;
@@ -634,7 +671,13 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                     case MSGPACK_SERIALIZE_TYPE_OBJECT_REFERENCE:
                     case MSGPACK_SERIALIZE_TYPE_OBJECT:
                     case MSGPACK_SERIALIZE_TYPE_ENUM:
-                        unpack->type = Z_LVAL_P(val);
+                        /* for the next item, if there is one */
+                        if (unpack->stack[unpack->deps - 1] > 1) {
+                            unpack->type = Z_LVAL_P(val);
+                        }
+                        /* it replaces the whole container, which is empty unless the data is malformed */
+                        zval_ptr_dtor(*container);
+                        ZVAL_NULL(*container);
                         break;
                     default:
                         break;
@@ -669,7 +712,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
             switch (type) {
                 case MSGPACK_SERIALIZE_TYPE_CUSTOM_OBJECT:
                 {
-                    if (Z_TYPE_P(key) != IS_STRING) {
+                    if (Z_TYPE_P(key) != IS_STRING || Z_TYPE_P(val) != IS_STRING) {
                         MSGPACK_UNSERIALIZE_FINISH_MAP_ITEM(unpack, key, val);
                         return MSGPACK_UNPACK_PARSE_ERROR;
                     }
@@ -697,7 +740,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
 
                 case MSGPACK_SERIALIZE_TYPE_ENUM:
                 {
-                    if (Z_TYPE_P(key) != IS_STRING) {
+                    if (Z_TYPE_P(key) != IS_STRING || Z_TYPE_P(val) != IS_STRING) {
                         MSGPACK_UNSERIALIZE_FINISH_MAP_ITEM(unpack, key, val);
                         return MSGPACK_UNPACK_PARSE_ERROR;
                     }
@@ -754,6 +797,11 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 {
                     zval *rval;
 
+                    if (Z_TYPE_P(val) != IS_LONG || Z_LVAL_P(val) < 1) {
+                        MSGPACK_UNSERIALIZE_FINISH_MAP_ITEM(unpack, key, val);
+                        return MSGPACK_UNPACK_PARSE_ERROR;
+                    }
+
                     if (!(rval = msgpack_var_access(&unpack->var_hash, Z_LVAL_P(val) - 1)))  {
                         if (UNEXPECTED(Z_LVAL_P(val) == 1 /* access the retval */)) {
                             rval = unpack->retval;
@@ -782,14 +830,40 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
         }
     }
 
+    if (Z_TYPE_P(key) != IS_LONG && Z_TYPE_P(key) != IS_STRING) {
+        /* before looking at the container, a callback might replace it */
+        MSGPACK_WARNING("[msgpack] (%s) illegal key type", __FUNCTION__);
+
+        if (!MSGPACK_G(illegal_key_insert)) {
+            skey = msgpack_unserialize_key(key);
+        }
+    }
+
     container_val = Z_ISREF_P(*container) ? Z_REFVAL_P(*container) : *container;
+
+#if PHP_VERSION_ID >= 80100
+    if (Z_TYPE_P(container_val) == IS_OBJECT && (Z_OBJCE_P(container_val)->ce_flags & ZEND_ACC_ENUM)) {
+        /* cases are shared and have no other properties */
+        if (skey) {
+            zend_string_release(skey);
+        }
+        MSGPACK_UNSERIALIZE_FINISH_MAP_ITEM(unpack, key, val);
+        return MSGPACK_UNPACK_PARSE_ERROR;
+    }
+#endif
 
     if (!MSGPACK_IS_STACK_VALUE(val)) {
         Z_ADDREF_P(val);
     }
 
-    if (!MSGPACK_G(assoc) && Z_TYPE_P(container_val) != IS_ARRAY && Z_TYPE_P(container_val) != IS_OBJECT) {
-        object_init(container_val);
+    if (Z_TYPE_P(container_val) != IS_ARRAY && Z_TYPE_P(container_val) != IS_OBJECT) {
+        /* null, unless a callback has replaced it */
+        zval_ptr_dtor(container_val);
+        ZVAL_NULL(container_val);
+
+        if (!MSGPACK_G(assoc)) {
+            object_init(container_val);
+        }
     }
 
     if (Z_TYPE_P(container_val) == IS_OBJECT) {
@@ -818,9 +892,10 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 }
                 break;
             default:
-                MSGPACK_WARNING("[msgpack] (%s) illegal key type", __FUNCTION__);
-
-                if (MSGPACK_G(illegal_key_insert)) {
+                if (skey) {
+                    zend_symtable_update(Z_OBJPROP_P(container_val), skey, val);
+                    zend_string_release(skey);
+                } else if (MSGPACK_G(illegal_key_insert)) {
                     Z_TRY_ADDREF_P(key);
                     if (!zend_hash_next_index_insert(Z_OBJPROP_P(container_val), key)) {
                         zval_ptr_dtor(key);
@@ -829,19 +904,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                         zval_ptr_dtor(val);
                     }
                 } else {
-                    zend_string *skey = zval_try_get_string(key);
-#if PHP_VERSION_ID >= 70400
-                    if (!skey && EG(exception)) {
-                        zend_object_release(EG(exception));
-                        EG(exception) = NULL;
-                    }
-#endif
-                    if (!skey || !zend_symtable_update(Z_OBJPROP_P(container_val), skey, val)) {
-                        zval_ptr_dtor(val);
-                    }
-                    if (skey) {
-                        zend_string_release(skey);
-                    }
+                    zval_ptr_dtor(val);
                 }
                 break;
         }
@@ -853,6 +916,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
             zend_hash_real_init_mixed(Z_ARRVAL_P(container_val));
 #endif
         }
+        SEPARATE_ARRAY(container_val);
         switch (Z_TYPE_P(key)) {
             case IS_LONG:
                 if (!zend_hash_index_update(Z_ARRVAL_P(container_val), Z_LVAL_P(key), val)) {
@@ -872,9 +936,10 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                 zval_ptr_dtor(key);
                 break;
             default:
-                MSGPACK_WARNING("[msgpack] (%s) illegal key type", __FUNCTION__);
-
-                if (MSGPACK_G(illegal_key_insert)) {
+                if (skey) {
+                    zend_symtable_update(Z_ARRVAL_P(container_val), skey, val);
+                    zend_string_release(skey);
+                } else if (MSGPACK_G(illegal_key_insert)) {
                     Z_TRY_ADDREF_P(key);
                     if (!zend_hash_next_index_insert(Z_ARRVAL_P(container_val), key)) {
                         zval_ptr_dtor(key);
@@ -883,19 +948,7 @@ int msgpack_unserialize_map_item(msgpack_unpack_data *unpack, zval **container, 
                         zval_ptr_dtor(val);
                     }
                 } else {
-                    zend_string *skey = zval_try_get_string(key);
-#if PHP_VERSION_ID >= 70400
-                    if (!skey && EG(exception)) {
-                        zend_object_release(EG(exception));
-                        EG(exception) = NULL;
-                    }
-#endif
-                    if (!skey || !zend_symtable_update(Z_ARRVAL_P(container_val), skey, val)) {
-                        zval_ptr_dtor(val);
-                    }
-                    if (skey) {
-                        zend_string_release(skey);
-                    }
+                    zval_ptr_dtor(val);
                 }
                 break;
         }

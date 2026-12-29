@@ -29,7 +29,7 @@ typedef struct msgpack_unpack_data {
     const char *eof;
     int type;
     long deps;
-    long stack[MSGPACK_EMBED_STACK_SIZE];
+    unsigned int stack[MSGPACK_EMBED_STACK_SIZE];
     msgpack_var_hash var_hash;
 } msgpack_unpack_data;
 

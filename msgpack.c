@@ -247,8 +247,9 @@ PHP_MSGPACK_API int php_msgpack_unserialize(zval *return_value, char *str, size_
     size_t off = 0;
     msgpack_unpack_t mp;
 
+    ZVAL_NULL(return_value);
+
     if (str_len <= 0) {
-        RETVAL_NULL();
         return FAILURE;
     }
 
