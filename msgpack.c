@@ -130,6 +130,23 @@ static ZEND_MSHUTDOWN_FUNCTION(msgpack) /* {{{ */ {
 }
 /* }}} */
 
+static ZEND_RSHUTDOWN_FUNCTION(msgpack) /* {{{ */ {
+    /* a fatal error in a method of our classes leaves its options behind */
+    static const char *const options[] = {
+        "msgpack.error_display", "msgpack.php_only", "msgpack.assoc", "msgpack.force_f32"
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(options) / sizeof(options[0]); i++) {
+        zend_ini_entry *ini = zend_hash_str_find_ptr(EG(ini_directives), options[i], strlen(options[i]));
+
+        ini->on_modify(ini, ini->value, ini->mh_arg1, ini->mh_arg2, ini->mh_arg3, ZEND_INI_STAGE_DEACTIVATE);
+    }
+
+    return SUCCESS;
+}
+/* }}} */
+
 static ZEND_MINFO_FUNCTION(msgpack) /* {{{ */ {
     php_info_print_table_start();
     php_info_print_table_row(2, "MessagePack Support", "enabled");
@@ -156,7 +173,7 @@ zend_module_entry msgpack_module_entry = {
     ZEND_MINIT(msgpack),
     ZEND_MSHUTDOWN(msgpack),
     NULL,
-    NULL,
+    ZEND_RSHUTDOWN(msgpack),
     ZEND_MINFO(msgpack),
     PHP_MSGPACK_VERSION,
     STANDARD_MODULE_PROPERTIES
