@@ -355,12 +355,14 @@ static int APC_SERIALIZER_NAME(msgpack) ( APC_SERIALIZER_ARGS ) /* {{{ */ {
     smart_str res = {0};
     php_msgpack_serialize(&res, (zval *) value);
 
-    if (res.s) {
+    if (res.s && !EG(exception)) {
         smart_str_0(&res);
         *buf = (unsigned char *) estrndup(ZSTR_VAL(res.s), ZSTR_LEN(res.s));
         *buf_len = ZSTR_LEN(res.s);
+        smart_str_free(&res);
         return 1;
     }
+    smart_str_free(&res);
     return 0;
 }
 /* }}} */

@@ -40,6 +40,14 @@ apcu_store('foo', $a);
 unset($a);
 var_dump(apcu_fetch('foo'));
 
+// what cannot be packed doesn't replace the old value
+try {
+    apcu_store('foo', array(function () {}));
+} catch (Exception $e) {
+    echo $e->getMessage(), "\n";
+}
+var_dump(apcu_fetch('foo') instanceof Foo);
+
 ?>
 ===DONE===
 --EXPECT--
@@ -60,4 +68,6 @@ object(Foo)#1 (3) {
   ["string":"Foo":private]=>
   string(3) "foo"
 }
+Serialization of 'Closure' is not allowed
+bool(true)
 ===DONE===
