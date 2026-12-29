@@ -10,7 +10,7 @@ on:
 jobs:
 <?php
 function yesno(array $env, string $key) : string {
-    if (version_compare($env["PHP"], "8.0", "<") && $key === "zts") {
+    if ($env["PHP"] !== "master" && version_compare($env["PHP"], "8.0", "<") && $key === "zts") {
         $check = "maintainer_zts";
     } else {
         $check = $key;
@@ -24,13 +24,14 @@ function jobname(string $id, array $env) : string {
     return sprintf("php-%s-%s-%s", $env["PHP"], yesno($env, "debug"), yesno($env, "zts"));
 }
 $gen = include __DIR__ . "/ci/gen-matrix.php";
-$cur = "8.5";
+$cur = "8.6";
 $job = $gen->github([
 "old-matrix" => [
 // most useful for all additional versions except current
-	"PHP" => ["7.4", "8.2", "8.3", "8.4"],
+	"PHP" => ["7.4", "8.2", "8.3", "8.4", "8.5"],
 	"enable_debug" => "yes",
 	"enable_maintainer_zts" => "yes",
+	"enable_zts" => "yes",
 	"enable_session" => "yes",
 ],
 "master" => [
@@ -72,7 +73,7 @@ foreach ($job as $id => $env) {
 ?>
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - name: Install
@@ -93,7 +94,7 @@ foreach ($job as $id => $env) {
 <?php if (isset($env["CFLAGS"]) && strpos($env["CFLAGS"], "--coverage") != false) : ?>
       - name: Coverage
         if: success()
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
 <?php endif; ?>
 
 <?php
