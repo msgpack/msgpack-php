@@ -8,6 +8,8 @@ if (!extension_loaded("msgpack")) {
 if (PHP_INT_SIZE !== 4)
     die("skip this test is for 32-bit platforms only");
 ?>
+--INI--
+precision=17
 --FILE--
 <?php
 var_dump(msgpack_unpack("\xcf"."\x00\x00\x00\x00"."\x80\x00\x00\x00")); // 2^31

@@ -534,6 +534,17 @@ int msgpack_unserialize_int32(msgpack_unpack_data *unpack, int32_t data, zval **
 int msgpack_unserialize_int64(msgpack_unpack_data *unpack, int64_t data, zval **obj) /* {{{ */ {
     MSGPACK_UNSERIALIZE_ALLOC_STACK(unpack);
 
+#if SIZEOF_ZEND_LONG == 4
+    /* like msgpack_unserialize_uint64() */
+    if (data < ZEND_LONG_MIN || data > ZEND_LONG_MAX) {
+        if (data >= -((int64_t) 1 << 52) && data <= (int64_t) 1 << 52) {
+            ZVAL_DOUBLE(*obj, data);
+        } else {
+            ZVAL_STR(*obj, strpprintf(0, "%" PRId64, data));
+        }
+        return 0;
+    }
+#endif
     ZVAL_LONG(*obj, data);
 
     return 0;
