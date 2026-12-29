@@ -327,7 +327,7 @@ static ZEND_FUNCTION(msgpack_unserialize) /* {{{ */ {
     zend_string *str;
     zval *object = NULL;
 
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "S|z", &str, &object) == FAILURE) {
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "S|z!", &str, &object) == FAILURE) {
         return;
     }
 

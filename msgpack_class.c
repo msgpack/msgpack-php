@@ -280,7 +280,7 @@ static ZEND_METHOD(msgpack, unpack) /* {{{ */ {
     zend_bool assoc = MSGPACK_G(assoc);
     php_msgpack_base_t *base = Z_MSGPACK_BASE_P(getThis());
 
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "S|z", &str, &object) == FAILURE) {
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "S|z!", &str, &object) == FAILURE) {
         return;
     }
 
@@ -414,7 +414,7 @@ static ZEND_METHOD(msgpack_unpacker, execute) /* {{{ */ {
     zval *offset = NULL;
     php_msgpack_unpacker_t *unpacker = Z_MSGPACK_UNPACKER_P(getThis());
 
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "|Sz/", &str, &offset) == FAILURE) {
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "|S!z/", &str, &offset) == FAILURE) {
         return;
     }
 
@@ -492,7 +492,7 @@ static ZEND_METHOD(msgpack_unpacker, data) /* {{{ */ {
     zval *object = NULL, message;
     php_msgpack_unpacker_t *unpacker = Z_MSGPACK_UNPACKER_P(getThis());
 
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "|z", &object) == FAILURE) {
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "|z!", &object) == FAILURE) {
         return;
     }
 
