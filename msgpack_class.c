@@ -144,6 +144,21 @@ zend_object *php_msgpack_base_new(zend_class_entry *ce) /* {{{ */ {
 }
 /* }}} */
 
+#if PHP_VERSION_ID < 80000
+static zend_object *php_msgpack_base_clone(zval *zv) /* {{{ */ {
+    zend_object *old = Z_OBJ_P(zv);
+#else
+static zend_object *php_msgpack_base_clone(zend_object *old) /* {{{ */ {
+#endif
+    zend_object *new = php_msgpack_base_new(old->ce);
+
+    memcpy(msgpack_base_fetch_object(new), msgpack_base_fetch_object(old), offsetof(php_msgpack_base_t, object));
+    zend_objects_clone_members(new, old);
+
+    return new;
+}
+/* }}} */
+
 static void php_msgpack_base_free(zend_object *object) /* {{{ */ {
     php_msgpack_base_t *intern = msgpack_base_fetch_object(object);
 
@@ -535,6 +550,7 @@ void msgpack_init_class() /* {{{ */ {
     memcpy(&msgpack_handlers, zend_get_std_object_handlers(),sizeof msgpack_handlers);
     msgpack_handlers.offset = offsetof(php_msgpack_base_t, object);
     msgpack_handlers.free_obj = php_msgpack_base_free;
+    msgpack_handlers.clone_obj = php_msgpack_base_clone;
 
     zend_declare_class_constant_long(msgpack_ce, ZEND_STRS("OPT_PHPONLY") - 1, MSGPACK_CLASS_OPT_PHPONLY);
     zend_declare_class_constant_long(msgpack_ce, ZEND_STRS("OPT_ASSOC") - 1, MSGPACK_CLASS_OPT_ASSOC);
