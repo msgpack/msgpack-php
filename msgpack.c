@@ -201,26 +201,24 @@ PS_SERIALIZER_DECODE_FUNC(msgpack) /* {{{ */ {
         ZVAL_DEREF(mp.user.retval);
     }
 
-    if (ret == MSGPACK_UNPACK_EXTRA_BYTES || ret == MSGPACK_UNPACK_SUCCESS) {
-        msgpack_unserialize_var_destroy(&mp.user.var_hash);
+    msgpack_unserialize_var_destroy(&mp.user.var_hash);
 
+    if (ret == MSGPACK_UNPACK_EXTRA_BYTES || ret == MSGPACK_UNPACK_SUCCESS) {
         switch(Z_TYPE_P(mp.user.retval)) {
         case IS_ARRAY:
         case IS_OBJECT:
-            ZEND_HASH_FOREACH_STR_KEY_VAL(HASH_OF(mp.user.retval), key_str, value) {
+            ZEND_HASH_FOREACH_STR_KEY_VAL_IND(HASH_OF(mp.user.retval), key_str, value) {
                 if (key_str) {
+                    Z_TRY_ADDREF_P(value);
                     php_set_session_var(key_str, value, NULL);
                     php_add_session_var(key_str);
-                    ZVAL_UNDEF(value);
                 }
             } ZEND_HASH_FOREACH_END();
             break;
         }
-
-        zval_ptr_dtor(&tmp);
-    } else {
-        msgpack_unserialize_var_destroy(&mp.user.var_hash);
     }
+
+    zval_ptr_dtor(&tmp);
 
     return SUCCESS;
 }
