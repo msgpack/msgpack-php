@@ -491,16 +491,9 @@ static ZEND_METHOD(msgpack_unpacker, reset) /* {{{ */ {
 
     smart_str_free(&unpacker->buffer);
 
-    unpacker->buffer.s = NULL;
-    unpacker->buffer.a = 0;
+    unpacker->buffer = buffer;
     unpacker->offset = 0;
     unpacker->finished = 0;
-
-    if (buffer.s) {
-        smart_str_appendl(&unpacker->buffer, ZSTR_VAL(buffer.s), ZSTR_LEN(buffer.s));
-    }
-
-    smart_str_free(&buffer);
 
     msgpack_unserialize_var_destroy(&unpacker->mp.user.var_hash, unpacker->error);
     unpacker->error = 0;
