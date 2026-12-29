@@ -22,9 +22,9 @@
   <email>mike@php.net</email>
   <active>yes</active>
  </lead>
- <date>2026-06-01</date>
+ <date>2026-12-29</date>
  <version>
-  <release>3.0.1</release>
+  <release>3.0.2</release>
   <api>3.0.0</api>
  </version>
  <stability>
@@ -33,8 +33,17 @@
  </stability>
  <license filesource="LICENSE">3-Clause-BSD</license>
  <notes><![CDATA[
-* Fix PHP-8.6v compatibility (see PR #180)
-* Fix enum support (see gh issue #181, #183 and PR #184)
+* Fix PHP-8.6 compatibility (see PR #185)
+* Fix heap corruption by MessagePack objects, broken since 3.0.1 (see PR #193)
+* Fix wrong values after repeated objects and references (see gh issue #191 and PR #192)
+* Fix crashes and leaks with invalid data (see gh issues #176, #177 and #186, and PRs #187 and #188)
+* Fix objects with __serialize() only, with an empty __sleep(), and with Serializable
+* Fix objects without msgpack.assoc
+* Fix unpacking to classes, and clone of MessagePack objects
+* Fix 64-bit integers on 32-bit (see PR #194)
+* Fix memory leaks in MessagePackUnpacker and in the APCu serializer
+* MessagePack and MessagePackUnpacker can't be serialized any more (see PR #190)
+* Improve performance of packing (see PRs #196, #197 and #198)
  ]]></notes>
  <contents>
   <dir name="/">
@@ -181,6 +190,25 @@
     <file name="138.phpt" role="test" />
     <file name="139.phpt" role="test" />
     <file name="140.phpt" role="test" />
+    <file name="141.phpt" role="test" />
+    <file name="142.phpt" role="test" />
+    <file name="143.phpt" role="test" />
+    <file name="144.phpt" role="test" />
+    <file name="145.phpt" role="test" />
+    <file name="146.phpt" role="test" />
+    <file name="147.phpt" role="test" />
+    <file name="148.phpt" role="test" />
+    <file name="149.phpt" role="test" />
+    <file name="150.phpt" role="test" />
+    <file name="151.phpt" role="test" />
+    <file name="152.phpt" role="test" />
+    <file name="153.phpt" role="test" />
+    <file name="154.phpt" role="test" />
+    <file name="155.phpt" role="test" />
+    <file name="156.phpt" role="test" />
+    <file name="157.phpt" role="test" />
+    <file name="158.phpt" role="test" />
+    <file name="159.phpt" role="test" />
     <file name="apcu.phpt" role="test" />
     <file name="assoc.phpt" role="test" />
     <file name="bug002.phpt" role="test" />
@@ -192,9 +220,12 @@
     <file name="enum002.phpt" role="test" />
     <file name="enum002.ser.txt" role="test" />
     <file name="enum003.phpt" role="test" />
+    <file name="enum004.phpt" role="test" />
     <file name="issue023.phpt" role="test" />
     <file name="issue067.phpt" role="test" />
     <file name="issue067_32bit.phpt" role="test" />
+    <file name="issue067_32bit_double.phpt" role="test" />
+    <file name="issue067_32bit_int64.phpt" role="test" />
     <file name="issue080.phpt" role="test" />
     <file name="issue081.phpt" role="test" />
     <file name="issue083.phpt" role="test" />
@@ -207,7 +238,18 @@
     <file name="issue149.phpt" role="test" />
     <file name="issue149.ser.txt" role="test" />
     <file name="issue171.phpt" role="test" />
+    <file name="issue176.phpt" role="test" />
+    <file name="issue177.phpt" role="test" />
     <file name="issue181.phpt" role="test" />
+    <file name="issue186.1.phpt" role="test" />
+    <file name="issue186.2.phpt" role="test" />
+    <file name="issue186.3.phpt" role="test" />
+    <file name="issue186.4.phpt" role="test" />
+    <file name="issue186.ser.txt" role="test" />
+    <file name="pack_array_values.phpt" role="test" />
+    <file name="pack_scalar.phpt" role="test" />
+    <file name="unpacker_buffer_tail.phpt" role="test" />
+    <file name="var_hash_collision.phpt" role="test" />
    </dir>
   </dir>
  </contents>
@@ -225,6 +267,22 @@
  <extsrcrelease />
  <changelog>
 
+  <release>
+   <date>2026-06-01</date>
+   <version>
+    <release>3.0.1</release>
+    <api>3.0.0</api>
+   </version>
+   <stability>
+    <release>stable</release>
+    <api>stable</api>
+   </stability>
+   <license filesource="LICENSE">3-Clause-BSD</license>
+   <notes><![CDATA[
+* Fix PHP-8.6v compatibility (see PR #180)
+* Fix enum support (see gh issue #181, #183 and PR #184)
+]]></notes>
+  </release>
   <release>
   <date>2024-09-25</date>
  <version>
