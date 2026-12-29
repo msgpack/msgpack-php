@@ -232,6 +232,20 @@ static inline void msgpack_serialize_class(smart_str *buf, zval *val, zval *retv
 # define Z_CAN_PROTECT_RECURSION_P(zv) Z_REFCOUNTED_P(zv)
 #endif
 
+static inline int msgpack_pack_scalar(smart_str *buf, zval *value) /* {{{ */ {
+    switch (Z_TYPE_P(value)) {
+        case IS_LONG:
+            msgpack_pack_long(buf, Z_LVAL_P(value));
+            return 1;
+        case IS_STRING:
+            msgpack_serialize_string(buf, Z_STRVAL_P(value), Z_STRLEN_P(value));
+            return 1;
+        default:
+            return 0;
+    }
+}
+/* }}} */
+
 static inline void msgpack_serialize_array(smart_str *buf, zval *val, HashTable *var_hash, zend_bool object, char* class_name, uint32_t name_len, zend_bool incomplete_class) /* {{{ */ {
     uint32_t n;
     HashTable *ht;
@@ -325,6 +339,10 @@ static inline void msgpack_serialize_array(smart_str *buf, zval *val, HashTable 
                     msgpack_pack_long(buf, key_long);
                 }
 
+                if (msgpack_pack_scalar(buf, value)) {
+                    continue;
+                }
+
                 if (Z_TYPE_P(value) == IS_REFERENCE) {
                     value_noref = Z_REFVAL_P(value);
                 } else {
@@ -363,6 +381,10 @@ static inline void msgpack_serialize_array(smart_str *buf, zval *val, HashTable 
 
                 if (EG(exception)) {
                     goto done;
+                }
+
+                if (msgpack_pack_scalar(buf, data)) {
+                    continue;
                 }
 
                 if (Z_TYPE_P(data) == IS_REFERENCE) {
